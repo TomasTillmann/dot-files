@@ -19,6 +19,8 @@ vim.g.have_nerd_font = true
 vim.o.number = true
 -- Keep long lines on one row and use native horizontal scrolling.
 vim.o.wrap = false
+-- Lines missing on one side of a diff are blank filler in the deletion color, not rows of dashes.
+vim.opt.fillchars:append({ diff = ' ' })
 
 -- Enable mouse mode, can be useful for resizing splits for example!
 vim.o.mouse = 'a'
@@ -620,6 +622,8 @@ entrypoint()
           TreesitterContextLineNumber = { fg = 'highlight_high', bg = 'NONE' },
           TreesitterContextBottom = { underline = false },
           TreesitterContextLineNumberBottom = { underline = false },
+          -- Diffview's file panel edge matches the dim line between the two diff sides, not rose-pine's bright text color.
+          DiffviewWinSeparator = { link = 'WinSeparator', inherit = false },
         },
       })
       vim.cmd.colorscheme('rose-pine')
