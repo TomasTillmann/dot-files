@@ -1,7 +1,8 @@
--- Git lists in the one editing view, like the folder tree: Space gg current changes, Space gm changes against main,
--- Space gb against the branch this one was created from (else a picked one), Space gh commit history, Space gf history of the current file.
--- In the change lists j/k previews the change under the cursor read-only on the right; the history lists are a
--- full-width commit graph without preview. Enter opens the side-by-side diff in place (Diffview without its file panel); q goes back.
+-- Git changes and history. Space gg current changes, Space gm changes against main and Space gb against the branch this one
+-- was created from (else a picked one) open Diffview straight away: its file panel on the left, the side-by-side diff of the
+-- selected file on the right, Enter in the panel switching files. Space gh commit history and Space gf history of the current
+-- file are full-width lists in the one editing view, like the folder tree; Enter opens the commit in the same Diffview.
+-- q goes back.
 local M = {}
 local pane = require('preview_pane')
 local ns = vim.api.nvim_create_namespace('git-view')
@@ -22,6 +23,8 @@ end
 local function repository()
   local list = lists[vim.api.nvim_get_current_buf()]
   if list then return list.spec.root end
+  local view = package.loaded['diffview.lib'] and require('diffview.lib').get_current_view()
+  if view then return view.adapter.ctx.toplevel end
   local file = vim.bo.buftype == '' and vim.api.nvim_buf_get_name(0) or ''
   local dir = file ~= '' and vim.fs.dirname(file) or vim.fn.getcwd()
   local out = git(dir, { 'rev-parse', '--show-toplevel' })
@@ -29,8 +32,8 @@ local function repository()
   return out and vim.trim(out)
 end
 
--- A change list's groups of files: Space gg splits staged from unstaged changes, the other lists are one group
--- between `base` and `target` (a commit, or the working tree when nil).
+-- A change list's groups of files: `spec.sections`, else one group between `base` and `target` (a commit, or the
+-- working tree when nil).
 local function sections_of(spec)
   return spec.sections or { { revs = { spec.base, spec.target }, diff = spec.diff, untracked = spec.untracked } }
 end
@@ -327,15 +330,31 @@ local function update(win, force)
   end))
 end
 
-local diff_origin -- Tab page the side-by-side diff was opened from.
+local diff_origin -- Tab page the diff was opened from.
+local diff_name -- Which comparison the open diff is: 'changes', 'against:<base>', or nil for a commit's.
 
--- Opens the side-by-side diff in place of the list; q returns to the list.
-local function open_diff(root, revs, path)
+-- Opens Diffview (file panel and side-by-side diff) in place of what is shown; q returns to it. An open diff is
+-- replaced rather than stacked, so going back still lands where the first one was opened from.
+local function open_diff(root, revs, path, name)
   local args = { '-C' .. root }
   vim.list_extend(args, revs)
   if path then args[#args + 1] = '--selected-file=' .. vim.fs.joinpath(root, path) end
-  diff_origin = vim.api.nvim_get_current_tabpage()
+  local lib = require('diffview.lib')
+  local current = lib.get_current_view()
+  if current then
+    current:close()
+    lib.dispose_view(current)
+    if diff_origin and vim.api.nvim_tabpage_is_valid(diff_origin) then vim.api.nvim_set_current_tabpage(diff_origin) end
+  else
+    diff_origin = vim.api.nvim_get_current_tabpage()
+  end
+  diff_name = name
   require('diffview').open(args)
+end
+
+-- The same Space g key again in its own diff goes back, like it does in the lists.
+local function showing(name)
+  return name and diff_name == name and package.loaded['diffview.lib'] and require('diffview.lib').get_current_view() ~= nil
 end
 
 -- The first file in `section` (any section when nil) under the folder `path` (anywhere when nil).
@@ -348,7 +367,7 @@ end
 
 local show
 
--- Enter: the diff of the file under the cursor; on a commit, its changed files (or its diff, in a file's history).
+-- Enter: the diff of the file under the cursor; on a commit, its changes in Diffview like Space gg (just the file's, in a file's history).
 function M.select()
   local buf = vim.api.nvim_get_current_buf()
   local list = lists[buf]
@@ -360,12 +379,7 @@ function M.select()
     if item.kind ~= 'commit' then return end
     local parent = git(spec.root, { 'rev-parse', '--verify', '--quiet', item.sha .. '^1' })
     parent = parent and vim.trim(parent) or empty_tree
-    if spec.path then return open_diff(spec.root, { parent .. '..' .. item.sha }, spec.path) end
-    local subject = vim.trim(git(spec.root, { 'log', '-1', '--format=%s', item.sha }) or '')
-    return show({
-      kind = 'files', name = 'commit/' .. item.sha, root = spec.root, title = item.short .. ' ' .. subject,
-      base = parent, target = item.sha, diff = { parent .. '..' .. item.sha },
-    })
+    return open_diff(spec.root, { parent .. '..' .. item.sha }, spec.path)
   end
   local file = item.kind == 'file' and item or first_file(list, item.section, item.kind == 'dir' and item.path or nil)
   if file then open_diff(spec.root, file.section.diff, file.file.path) end
@@ -483,17 +497,11 @@ show = function(spec)
   update(win, true)
 end
 
+-- Current changes: Diffview's panel lists staged and unstaged (including untracked) files apart.
 function M.changes()
+  if showing('changes') then return M.close_diff() end
   local root = repository()
-  if not root then return end
-  show({
-    kind = 'files', top = true, name = 'changes', root = root, title = 'Current changes', base = 'HEAD',
-    -- Diffview with --cached shows only the staged side; without it the unstaged entry of a file comes first.
-    sections = {
-      { name = 'staged', title = 'Staged', revs = { '--cached' }, diff = { '--cached' } },
-      { name = 'unstaged', title = 'Unstaged', revs = {}, diff = {}, untracked = true },
-    },
-  })
+  if root then open_diff(root, {}, nil, 'changes') end
 end
 
 -- The branch the current one was created from. Git doesn't store it, so: the branch's reflog ("Created from X", or the
@@ -539,12 +547,9 @@ function M.against(base)
     end
     if not base then return vim.notify('No main branch found', vim.log.levels.WARN) end
   end
-  local merge_base = git(root, { 'merge-base', base, 'HEAD' })
-  if not merge_base then return vim.notify('No common history with ' .. base, vim.log.levels.WARN) end
-  show({
-    kind = 'files', top = true, name = 'against', root = root, title = 'Changes against ' .. base:gsub('^origin/', ''),
-    base = vim.trim(merge_base), diff = { base .. '...HEAD', '--imply-local' },
-  })
+  if showing('against:' .. base) then return M.close_diff() end
+  if not git(root, { 'merge-base', base, 'HEAD' }) then return vim.notify('No common history with ' .. base, vim.log.levels.WARN) end
+  open_diff(root, { base .. '...HEAD', '--imply-local' }, nil, 'against:' .. base)
 end
 
 -- Changes since leaving the branch this one was created from; without one, pick a branch.
@@ -579,28 +584,102 @@ end
 
 function M.root() return repository() end
 
--- Diffview hooks: the diff fills the view, no file panel; the cursor starts in the editable right side.
-function M.view_opened(view)
-  if view.panel and view.panel:is_open() then view.panel:close() end
-  local right = view.cur_layout and view.cur_layout.b
-  if right and right.id and vim.api.nvim_win_is_valid(right.id) then vim.api.nvim_set_current_win(right.id) end
-  vim.cmd('horizontal wincmd =')
+-- In Diffview's file panel the file under the cursor is the one shown: moving with j/k switches the diff, focus stays in the panel.
+local panel_timer = vim.uv.new_timer()
+vim.api.nvim_create_autocmd('FileType', {
+  group = vim.api.nvim_create_augroup('git-view-panel', { clear = true }),
+  pattern = 'DiffviewFiles',
+  callback = function(event)
+    vim.api.nvim_create_autocmd('CursorMoved', {
+      buffer = event.buf,
+      callback = function()
+        panel_timer:stop()
+        panel_timer:start(30, 0, vim.schedule_wrap(function()
+          local view = require('diffview.lib').get_current_view()
+          if not view or not view.panel:is_focused() then return end
+          local item = view.panel:get_item_at_cursor()
+          if item and type(item.collapsed) ~= 'boolean' and item ~= view.cur_entry then view:set_file(item, false) end
+        end))
+      end,
+    })
+  end,
+})
+
+-- Split windows are only for the diff: a file that lands in one of its windows some other way (gd, Ctrl-o, :edit) closes
+-- the diff and opens full-window in the editing view, at the same place.
+vim.api.nvim_create_autocmd('BufWinEnter', {
+  group = vim.api.nvim_create_augroup('git-view-leave-diff', { clear = true }),
+  callback = function(event)
+    if not vim.t.diffview_title or vim.bo[event.buf].buftype ~= '' then return end
+    local name = vim.api.nvim_buf_get_name(event.buf)
+    if name == '' or vim.startswith(name, 'diffview://') then return end
+    local view = require('diffview.lib').get_current_view()
+    local win = vim.api.nvim_get_current_win()
+    if not view or vim.api.nvim_win_get_config(win).relative ~= '' then return end
+    for _, layout_win in ipairs(view.cur_layout and view.cur_layout.windows or {}) do
+      if layout_win.id == win and layout_win.file and layout_win.file.bufnr == event.buf then return end -- Diffview showing its own file.
+    end
+    local next_layout = view.cur_entry and view.cur_entry.layout
+    if next_layout and next_layout ~= view.cur_layout then -- Space gi: Diffview building the new layout's windows.
+      for _, file in ipairs(next_layout:files()) do
+        if file.bufnr == event.buf then return end
+      end
+    end
+    vim.schedule(function()
+      if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= event.buf then return end
+      local cursor = vim.api.nvim_win_get_cursor(win)
+      local target = require('search').selection_window() -- Closes the diff; the editing view's window.
+      vim.api.nvim_set_current_win(target)
+      vim.api.nvim_win_set_buf(target, event.buf)
+      pcall(vim.api.nvim_win_set_cursor, target, cursor)
+    end)
+  end,
+})
+
+-- The line to open a diffed file at: its first change, read from the diff's right-hand side.
+local function diff_line(view, file)
+  local right = view.cur_entry == file and view.cur_layout and view.cur_layout.b
+  if not (right and right.id and vim.api.nvim_win_is_valid(right.id)) then return nil end
+  if view.cur_layout.name == 'diff1_inline' then -- One window, diff mode off: use Diffview's hunk list.
+    local row = require('diffview.scene.inline_diff').hunk_anchor_rows(vim.api.nvim_win_get_buf(right.id))[1]
+    return row and row + 1
+  end
+  return vim.api.nvim_win_call(right.id, function()
+    if vim.fn.diff_hlID(1, 1) ~= 0 then return 1 end
+    local cursor = vim.api.nvim_win_get_cursor(0)
+    vim.cmd('keepjumps normal! gg]c')
+    local line = vim.fn.line('.')
+    vim.api.nvim_win_set_cursor(0, cursor)
+    return line
+  end)
 end
 
--- q in the diff: back to the list, on the file the diff ended on.
+-- Enter in the file panel: close the diff and open the real file in the editing view, at its first change; on a folder, fold it.
+function M.open_file()
+  local view = require('diffview.lib').get_current_view()
+  local item = view and view.panel:get_item_at_cursor()
+  if not item then return end
+  if type(item.collapsed) == 'boolean' then return view.panel:toggle_item_fold(item) end
+  if not vim.uv.fs_stat(item.absolute_path) then return vim.notify('Deleted: ' .. item.path, vim.log.levels.WARN) end
+  local line = diff_line(view, item)
+  M.close_diff()
+  vim.cmd.edit(vim.fn.fnameescape(item.absolute_path))
+  if line then pcall(vim.api.nvim_win_set_cursor, 0, { line, 0 }) end
+end
+
+-- q in the diff: back to where it was opened from; a list goes to the file the diff ended on.
 function M.close_diff()
   local view = require('diffview.lib').get_current_view()
   if not view then return end
   local entry = view.cur_entry
   local origin = diff_origin
+  diff_name = nil
   view:close()
   require('diffview.lib').dispose_view(view)
   if origin and vim.api.nvim_tabpage_is_valid(origin) then vim.api.nvim_set_current_tabpage(origin) end
   local buf = vim.api.nvim_get_current_buf()
   if lists[buf] then
-    -- A staged file is a working entry of a --cached diff (right side the index), or a staged entry of the full one.
-    local staged = entry and (entry.kind == 'staged' or view.right.type == require('diffview.vcs.rev').RevType.STAGE)
-    render(buf, entry and { section = lists[buf].spec.sections and (staged and 'staged' or 'unstaged'), path = entry.path })
+    render(buf, entry and lists[buf].spec.kind ~= 'log' and { path = entry.path } or nil) -- A history stays on its commit.
     update(vim.api.nvim_get_current_win(), true)
   end
 end

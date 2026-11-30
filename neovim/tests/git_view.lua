@@ -1,6 +1,7 @@
 -- Run: env -u VIRTUAL_ENV nvim --headless '+luafile tests/git_view.lua'
--- Git lists in the one editing view (Space gg/gm/gb/gh/gf), the change lists' read-only previews, the history graph, side-by-side diffs without
--- a file panel or tab bar, q back, and files picked from a diff opening in the editing view. Real keys throughout.
+-- Space gg/gm/gb open Diffview with its file panel and side-by-side diff (the panel's cursor picks the diff, Enter opens the file); Space gh/gf history lists in the
+-- one editing view with the history graph, Enter on a commit opening the same Diffview; no tab bar, q back, and files picked from a diff opening in
+-- the editing view. Real keys throughout.
 local runner
 local function resume()
   local ok, err = coroutine.resume(runner)
@@ -69,7 +70,6 @@ runner = coroutine.create(function()
     vim.cmd.edit(vim.fn.fnameescape(root .. '/target.txt'))
     local editor, target = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
 
-    local gv = require('git_view')
     local pane = require('preview_pane')
     local function lines() return vim.api.nvim_buf_get_lines(0, 0, -1, false) end
     local function row_of(pattern)
@@ -89,14 +89,38 @@ runner = coroutine.create(function()
     local function diff_ready(path)
       wait(function()
         local v = view()
-        return v and v.ready and v.cur_entry and v.cur_entry.path == path and v.cur_entry.opened
-      end, 'Diff of ' .. path .. ' did not open')
+        return v and v.ready and v.cur_entry and (not path or v.cur_entry.path == path) and v.cur_entry.opened
+      end, 'Diff of ' .. tostring(path) .. ' did not open')
       settle()
       local v = view()
       assert(#vim.api.nvim_list_tabpages() == 2 and vim.o.showtabline == 0, 'Diff should be one hidden tab')
-      assert(not v.panel:is_open(), 'Diffview file panel is open')
-      assert(vim.api.nvim_get_current_win() == v.cur_layout.b.id, 'Cursor is not in the right-hand diff pane')
+      assert(v.panel:is_open(), 'Diffview file panel is not open')
+      assert(vim.api.nvim_win_is_valid(v.cur_layout.a.id) and vim.api.nvim_win_is_valid(v.cur_layout.b.id), 'Diff is not side by side')
       return v
+    end
+    local function view_ready() return diff_ready(nil) end
+    -- The panel's files as kind:path ('working' or 'staged').
+    local function entries(v)
+      local found = {}
+      for _, entry in ipairs(v.panel:ordered_file_list()) do found[entry.kind .. ':' .. entry.path] = true end
+      return found
+    end
+    -- Real keys: focus the panel and move to the file's row; its diff shows while focus stays in the panel.
+    local function panel_move(v, name, path)
+      v.panel:focus()
+      wait(function() return vim.api.nvim_get_current_win() == v.panel.winid end, 'Panel did not take focus')
+      local row
+      for index, line in ipairs(vim.api.nvim_buf_get_lines(v.panel.bufid, 0, -1, false)) do
+        if line:find(name, 1, true) then row = index; break end
+      end
+      assert(row, 'Panel has no row for ' .. name)
+      keys(row .. 'G')
+      diff_ready(path or name)
+      assert(vim.api.nvim_get_current_win() == v.panel.winid, 'Moving in the panel took focus away from it')
+    end
+    local function back_to(buf)
+      wait(function() return vim.api.nvim_get_current_buf() == buf and #vim.api.nvim_list_tabpages() == 1 end, 'Did not go back to the file')
+      assert(vim.api.nvim_get_current_win() == editor, 'Went back to another window')
     end
     local function in_list(title)
       wait(function() return vim.b.git_view and lines()[1]:find(title, 1, true) end, 'List ' .. title .. ' not shown')
@@ -109,66 +133,33 @@ runner = coroutine.create(function()
       settle(150)
     end
 
-    -- Space gg: the current changes fill the view, staged and unstaged apart; the change under the cursor previews read-only on the right.
+    -- Space gg: Diffview straight away, its file panel on the left listing staged and unstaged files apart, the diff beside it.
+    local state = require('telescope.actions.state')
     keys(' gg')
-    in_list('Current changes')
-    local function rows_of(pattern)
-      local rows = {}
-      for row, line in ipairs(lines()) do if line:find(pattern) then rows[#rows + 1] = row end end
-      return rows
+    local v = view_ready()
+    assert(v.rev_arg == nil, 'Current changes compare ' .. tostring(v.rev_arg))
+    local files = entries(v)
+    for _, entry in ipairs({ 'staged:staged.txt', 'staged:base.txt', 'working:base.txt', 'working:new.txt' }) do
+      assert(files[entry], 'Current changes lack ' .. entry .. ': ' .. vim.inspect(vim.tbl_keys(files)))
     end
-    local staged, unstaged = row_of('^ Staged  ·  2 files'), row_of('^ Unstaged  ·  2 files')
-    local base_rows = rows_of('M .*base%.txt')
-    assert(staged and unstaged and staged < unstaged and #base_rows == 2, 'Current changes: ' .. table.concat(lines(), '|'))
-    assert(row_of('A .*staged%.txt') < unstaged and row_of('%? .*new%.txt') > unstaged and not row_of('model%.lua'), 'Current changes: ' .. table.concat(lines(), '|'))
-    assert(lines()[1]:find('3 files', 1, true), 'Header should count each file once: ' .. lines()[1])
-    local item = lines()[vim.fn.line('.')]
-    assert(item:find('base%.txt') and vim.fn.line('.') == base_rows[1], 'Cursor should start on the first file: ' .. item)
-    preview_has('+base staged')
-    vim.api.nvim_win_set_cursor(0, { staged, 0 })
-    preview_has('staged.txt')
-    -- The staged side of a file opens only its staged diff; its unstaged side opens the working-tree diff.
-    vim.api.nvim_win_set_cursor(0, { base_rows[1], 0 })
+    assert(not files['working:src/app/model.lua'] and not files['staged:src/app/model.lua'], 'Current changes list a committed file')
+    -- Moving in the panel shows the file under the cursor; Enter opens the real file at its change.
+    panel_move(v, 'new.txt')
+    panel_move(v, 'staged.txt')
     keys('<CR>')
-    assert(diff_ready('base.txt').right.type == require('diffview.vcs.rev').RevType.STAGE, 'Staged row did not open the staged diff')
+    wait(function() return vim.api.nvim_buf_get_name(0) == root .. '/staged.txt' and #vim.api.nvim_list_tabpages() == 1 end, 'Enter did not open the file')
+    assert(vim.api.nvim_get_current_win() == editor and vim.bo.buftype == '', 'File did not open in the editing view')
+    vim.api.nvim_set_current_buf(target)
+    -- q closes the diff and goes back to the file; the same key from the diff does too.
+    keys(' gg'); view_ready()
     keys('q')
-    in_list('Current changes')
-    assert(vim.fn.line('.') == base_rows[1], 'q did not return to the staged row')
-    vim.api.nvim_win_set_cursor(0, { base_rows[2], 0 })
-    preview_has('+base changed')
-    keys('<CR>')
-    local v = diff_ready('base.txt')
-    assert(v.right.type == require('diffview.vcs.rev').RevType.LOCAL and v.cur_entry.kind == 'working', 'Unstaged row did not open the working-tree diff')
-    keys('q')
-    in_list('Current changes')
-    assert(vim.fn.line('.') == base_rows[2], 'q did not return to the unstaged row')
-    local preview_buf, preview_win = preview()
-    assert(not vim.bo[preview_buf].modifiable, 'Preview is modifiable')
-    assert(math.abs(vim.api.nvim_win_get_width(preview_win) - 120) <= 2, 'Preview is not 60% wide: ' .. vim.api.nvim_win_get_width(preview_win))
-    keys('j')
-    preview_has('+brand new')
-    keys('l')
-    assert(vim.api.nvim_get_current_win() == preview_win, 'l did not move into the preview')
-    keys('q')
-    assert(vim.api.nvim_get_current_win() == editor, 'q in the preview did not return to the list')
-
-    -- Enter: the side-by-side diff alone, q back to the list on that file.
-    goto_row('base%.txt')
-    keys('<CR>')
-    diff_ready('base.txt')
-    keys('q')
-    in_list('Current changes')
-    assert(lines()[vim.fn.line('.')]:find('base%.txt'), 'q did not return to the diffed file')
-    assert(preview(), 'Preview gone after returning from the diff')
-
-    -- Space gg in the list goes back to the file.
+    back_to(target)
+    keys(' gg'); view_ready()
     keys(' gg')
-    wait(function() return vim.api.nvim_get_current_buf() == target end, 'Space gg in the list did not go back')
-    assert(not pane.win(editor), 'Preview left behind next to the file')
+    back_to(target)
 
     -- Telescope from a diff: the diff closes and the file opens in the one editing view.
-    local state = require('telescope.actions.state')
-    keys(' gg'); in_list('Current changes'); goto_row('base%.txt'); keys('<CR>'); diff_ready('base.txt')
+    keys(' gg'); view_ready()
     keys(' sg')
     wait(function() return vim.bo.filetype == 'TelescopePrompt' end, 'Space sg did not open a picker')
     vim.api.nvim_input('git_view_token')
@@ -183,35 +174,59 @@ runner = coroutine.create(function()
     settle()
     assert(#vim.api.nvim_list_tabpages() == 1 and vim.api.nvim_get_current_win() == editor, 'File did not open in the editing view')
 
+    -- Ctrl-o in a diff goes back like q; a file jumped to from a pane (gd, :edit) closes the diff and opens full-window, at its line.
+    local function left_diff(buf, line)
+      wait(function() return #vim.api.nvim_list_tabpages() == 1 and vim.bo.buftype == '' and (not buf or vim.api.nvim_get_current_buf() == buf) end, 'Jump did not leave the diff')
+      settle()
+      assert(vim.api.nvim_get_current_win() == editor and #vim.api.nvim_tabpage_list_wins(0) == 1, 'Jumped file is not full-window in the editing view')
+      if line then assert(vim.fn.line('.') == line, 'Jumped file lost its line: ' .. vim.fn.line('.')) end
+    end
+    keys(' gg'); v = view_ready()
+    v.panel:focus()
+    keys('<C-o>')
+    left_diff(target)
+    keys(' gg'); v = view_ready()
+    vim.api.nvim_set_current_win(v.cur_layout.b.id)
+    keys('<C-o>')
+    left_diff(target)
+    keys(' gg'); v = view_ready()
+    vim.api.nvim_set_current_win(v.cur_layout.b.id)
+    keys(':edit +2 src/app/model.lua<CR>')
+    left_diff(vim.fn.bufnr(root .. '/src/app/model.lua'), 2)
+    vim.api.nvim_set_current_buf(target)
+
     -- Space e from a diff: the tree replaces it, on the diffed file.
-    keys(' gg'); in_list('Current changes'); goto_row('base%.txt'); keys('<CR>'); diff_ready('base.txt')
+    keys(' gg'); v = view_ready(); panel_move(v, 'new.txt')
     keys(' e')
     wait(function() return vim.bo.filetype == 'neo-tree' end, 'Space e from a diff did not open the tree')
     assert(#vim.api.nvim_list_tabpages() == 1 and vim.api.nvim_get_current_win() == editor, 'Tree not in the editing view')
-    wait(function() return vim.api.nvim_get_current_line():find('base.txt', 1, true) end, 'Tree did not reveal the diffed file')
+    wait(function() return vim.api.nvim_get_current_line():find('new.txt', 1, true) end, 'Tree did not reveal the diffed file')
 
-    -- Space gm: changes since leaving main, committed and uncommitted; the tree list q's back to the tree.
+    -- Space gm: changes since leaving main, committed and uncommitted; q goes back to the tree.
     keys(' gm')
-    in_list('Changes against main')
-    for _, pattern in ipairs({ 'release%.txt', 'feature%.txt', 'model%.lua', 'base%.txt' }) do assert(row_of(pattern), 'Against main lacks ' .. pattern) end
-    assert(not row_of('new%.txt'), 'Against main lists an untracked file')
-    goto_row('model%.lua')
-    preview_has('+  return 2')
-    keys('<CR>')
-    v = diff_ready('src/app/model.lua')
+    v = view_ready()
     assert(v.rev_arg == 'origin/main...HEAD', 'Unexpected comparison ' .. tostring(v.rev_arg))
+    files = entries(v)
+    for _, path in ipairs({ 'release.txt', 'feature.txt', 'src/app/model.lua', 'base.txt' }) do assert(files['working:' .. path], 'Against main lacks ' .. path) end
+    assert(not files['working:new.txt'], 'Against main lists an untracked file')
+    panel_move(v, 'model.lua', 'src/app/model.lua')
     keys('q')
-    in_list('Changes against main')
-    keys('q')
-    wait(function() return vim.bo.filetype == 'neo-tree' end, 'q did not go back to the tree')
+    wait(function() return vim.bo.filetype == 'neo-tree' and #vim.api.nvim_list_tabpages() == 1 end, 'q did not go back to the tree')
+    -- Enter on a file opens it at its first change (line 2 here).
+    keys(' gm'); v = view_ready(); panel_move(v, 'model.lua', 'src/app/model.lua')
+    keys('<CR>')
+    wait(function() return vim.api.nvim_buf_get_name(0) == root .. '/src/app/model.lua' and #vim.api.nvim_list_tabpages() == 1 end, 'Enter did not open model.lua')
+    assert(vim.fn.line('.') == 2, 'model.lua opened at line ' .. vim.fn.line('.'))
 
     -- Space gb: changes since leaving release, the branch feature was created from.
     vim.api.nvim_set_current_buf(target)
     keys(' gb')
-    in_list('Changes against release')
-    assert(row_of('feature%.txt') and not row_of('release%.txt'), 'Release comparison list: ' .. table.concat(lines(), '|'))
+    v = view_ready()
+    assert(v.rev_arg == 'release...HEAD', 'Unexpected comparison ' .. tostring(v.rev_arg))
+    files = entries(v)
+    assert(files['working:feature.txt'] and not files['working:release.txt'], 'Release comparison: ' .. vim.inspect(vim.tbl_keys(files)))
     keys('q')
-    wait(function() return vim.api.nvim_get_current_buf() == target end, 'q did not go back from the parent comparison')
+    back_to(target)
 
     -- The branch picker Space gb falls back to without a parent branch, with the picker's Git actions disabled.
     require('diff_base').pick()
@@ -224,9 +239,13 @@ runner = coroutine.create(function()
       return entry and entry.value == 'side'
     end, 'Picker did not select side')
     vim.api.nvim_input('<CR>')
-    in_list('Changes against side')
-    assert(row_of('feature%.txt') and not row_of('release%.txt') and not row_of('side%.txt'), 'Side comparison list: ' .. table.concat(lines(), '|'))
+    v = view_ready()
+    assert(v.rev_arg == 'side...HEAD', 'Unexpected comparison ' .. tostring(v.rev_arg))
+    files = entries(v)
+    assert(files['working:feature.txt'] and not files['working:release.txt'] and not files['working:side.txt'], 'Side comparison: ' .. vim.inspect(vim.tbl_keys(files)))
     assert(git('rev-parse', 'HEAD') == head and git('branch', '--show-current') == 'feature', 'Picker changed the repository')
+    keys('q')
+    back_to(target)
 
     -- Space gh: every branch as a commit graph, full width without preview, starting on HEAD; a toggles to this branch.
     keys(' gh')
@@ -251,16 +270,15 @@ runner = coroutine.create(function()
     keys('a')
     in_list('History of feature')
     assert(lines()[2]:find('Feature work', 1, true) and not row_of('Side work'), 'Current-branch history: ' .. table.concat(lines(), '|'))
+    -- Enter on a commit: its changes in the same Diffview as Space gg; q back to the history on that commit.
     keys('<CR>')
-    in_list('Feature work')
-    assert(row_of('feature%.txt') and row_of('model%.lua') and not row_of('base%.txt'), 'Commit files: ' .. table.concat(lines(), '|'))
-    goto_row('model%.lua')
-    preview_has('+  return 2')
-    keys('<CR>')
-    v = diff_ready('src/app/model.lua')
+    v = view_ready()
     assert(v.rev_arg and v.rev_arg:find(feature, 1, true), 'Commit diff compares ' .. tostring(v.rev_arg))
-    keys('q'); in_list('Feature work')
+    files = entries(v)
+    assert(files['working:feature.txt'] and files['working:src/app/model.lua'] and not files['working:base.txt'], 'Commit files: ' .. vim.inspect(vim.tbl_keys(files)))
+    panel_move(v, 'model.lua', 'src/app/model.lua')
     keys('q'); in_list('History of feature')
+    assert(vim.api.nvim_get_current_line():find('Feature work', 1, true), 'q did not return to the commit')
     keys('a'); in_list('History of all branches')
     keys('q')
     wait(function() return vim.api.nvim_get_current_buf() == target end, 'q from the history did not return to the file')
@@ -278,7 +296,7 @@ runner = coroutine.create(function()
 
     assert(vim.v.errmsg == '', vim.v.errmsg)
     vim.fn.delete(root, 'rf')
-    print('PASS git view: Space gg/gm/gb/gh/gf lists full view, 60% read-only change previews, branch graph history without preview, diffs without panel or tabs, q back, picks from diffs open in place')
+    print('PASS git view: Space gg/gm/gb open Diffview with its file panel, moving in the panel shows the file under the cursor, Enter opens the real file, history lists with branch graph, commits in the same Diffview, no tab bar, q back, picks from diffs open in place')
   end, debug.traceback)
   if not ok then vim.api.nvim_err_writeln(err) end
   vim.cmd(ok and 'qa!' or 'cquit 1')
