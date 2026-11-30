@@ -10,7 +10,7 @@ Portable Kitty, Neovim, Yazi, and Starship configuration for macOS. Clone this r
 | `~/.config/starship.toml` | `~/.dot-files/starship/starship.toml` |
 | `~/.zshrc` (local file) | sources `~/.dot-files/zsh/zshrc` |
 
-The links live in `~/.config`, not in this repository: each app still reads its usual path, which points here (`ls -l ~/.config` shows them). Editing a config edits this repository, so syncing is `git commit` and `git push` here, and `git pull` on another Mac. Machine-specific files (Kitty `local.conf` and `sessions/`) are ignored by Git. `~/.zshrc` stays local because installers write to it and it may hold credentials; it sources the shared [zsh settings](zsh/README.md).
+The links live in `~/.config`, not in this repository: each app still reads its usual path, which points here (`ls -l ~/.config` shows them). Editing a config edits this repository, so syncing is `git commit` and `git push` here, and `git pull` on another Mac. `~/.zshrc` stays local because installers write to it and it may hold credentials; it sources the shared [zsh settings](zsh/README.md).
 
 ## New Mac
 
@@ -39,7 +39,7 @@ This repository is public. `.githooks/pre-commit` runs [gitleaks](https://github
 
 Each guide explains its config and the manual equivalent of the setup script:
 
-- [Kitty setup, appearance, shortcuts, and local sessions](kitty/README.md)
+- [Kitty setup, appearance, and shortcuts](kitty/README.md)
 - [Neovim setup, locked plugins/tools, shell integration, and shortcuts](neovim/README.md)
 - [Yazi file manager, `f` shell function, and clipboard shortcut](yazi/README.md)
 - [Starship prompt and zsh initialization](starship/README.md)

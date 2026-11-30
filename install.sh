@@ -43,7 +43,6 @@ link "$repo/kitty" "$config/kitty"
 link "$repo/neovim" "$config/nvim"
 link "$repo/yazi" "$config/yazi"
 link "$repo/starship/starship.toml" "$config/starship.toml"
-mkdir -p "$repo/kitty/sessions"
 
 step 'zsh'
 # ~/.zshrc stays a local file (installers write to it); it only sources the shared settings.
