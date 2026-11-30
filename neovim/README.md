@@ -111,7 +111,7 @@ Start from your project: `cd /path/to/project && nvim .` (or `nvim app.py`). Spa
 | Space `gh` | Git commit history full-window as a branch graph of every local and remote branch (`a` toggles to the current branch only); Enter opens that commit in the same view as Space `gg` |
 | Space `gf` | Git current-file history |
 | Space `gi` | In a Git diff or its file panel: switch between the side-by-side and the inline (unified) diff; it applies to every file in that diff |
-| Space `gq` / `q` / `Ctrl-o` | In a Git diff: close it and return to where it was opened from, full-window (a history list on the same file). Jumping to another file from a diff (`gd`, `:edit`) also closes it and opens that file full-window |
+| Space `gq` / `q` / `Ctrl-o`, `Ctrl-i` | A Git diff is an entry in the jump list. In a diff, Space `gq`, `q` and `Ctrl-o` close it and jump back to where it was opened from, full-window (a history list on the same file); `Ctrl-i` jumps forward to where `Ctrl-o` came into it from. Jumping to another file from a diff (`gd`, `:edit`, Enter in its file panel, a picked file) closes it and opens that file full-window. A `Ctrl-o`/`Ctrl-i` that lands on the diff reopens it on the same file, layout, pane and cursor. `Ctrl-i` needs a terminal that sends it apart from Tab (Ghostty does; plain tmux does not), as Tab in a diff selects the next file |
 | `]h` / `[h` | Next/previous Git change in the current file (changed lines are marked in the sign column) |
 | Space `gp` | Preview the Git change under the cursor |
 | Space `gs` / Space `gr` | Stage (or unstage) / reset the change under the cursor, or the selected lines in Visual mode |

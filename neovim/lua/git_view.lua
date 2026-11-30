@@ -332,24 +332,75 @@ end
 
 local diff_origin -- Tab page the diff was opened from.
 local diff_name -- Which comparison the open diff is: 'changes', 'against:<base>', or nil for a commit's.
+local diff_mark -- The open diff's mark (below).
+
+-- A diff is an entry in the editing window's jump list, so Ctrl-o and Ctrl-i go into and out of it like any jump.
+-- While a diff is shown, the window it was opened from holds a mark: a hidden stand-in buffer that remembers the diff
+-- (comparison, file, layout, pane, cursor). q and Ctrl-o in the diff jump back from the mark, Ctrl-i forward; a jump
+-- that lands on the mark (Ctrl-o/Ctrl-i, going back from a list or the tree) reopens the diff where it was left.
+local marks = {} -- mark buffer -> { root, revs, name, path, layout, side ('a', 'b' or 'panel'), cursor }
+local enter_mark
+
+local function silently(fn)
+  local ignore = vim.o.eventignore
+  vim.o.eventignore = 'all'
+  local ok, err = pcall(fn)
+  vim.o.eventignore = ignore
+  assert(ok, err)
+end
+
+local function new_mark()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(buf, 'gitdiff://' .. buf)
+  vim.bo[buf].modifiable = false
+  vim.b[buf].git_diff_mark = true
+  marks[buf] = {}
+  vim.api.nvim_create_autocmd('BufWipeout', { buffer = buf, callback = function() marks[buf] = nil end })
+  vim.api.nvim_create_autocmd('BufWinEnter', { buffer = buf, callback = function() vim.schedule(function() enter_mark(buf) end) end })
+  return buf
+end
+
+-- The window showing `mark` in the current tab page.
+local function mark_window(mark)
+  for _, win in ipairs(mark and vim.api.nvim_tabpage_list_wins(0) or {}) do
+    if vim.api.nvim_win_get_buf(win) == mark then return win end
+  end
+end
+
+-- Puts the mark in `win` as the jump after what it shows, which is kept loaded to come back to.
+local function hold(win, mark)
+  local buf = vim.api.nvim_win_get_buf(win)
+  if vim.bo[buf].bufhidden ~= '' and vim.bo[buf].bufhidden ~= 'hide' then vim.bo[buf].bufhidden = 'hide' end
+  vim.api.nvim_win_call(win, function() vim.cmd("normal! m'") end)
+  silently(function() vim.api.nvim_win_set_buf(win, mark) end)
+end
+
+local function launch(state)
+  local args = { '-C' .. state.root }
+  vim.list_extend(args, state.revs)
+  if state.path then args[#args + 1] = '--selected-file=' .. vim.fs.joinpath(state.root, state.path) end
+  diff_origin, diff_name = vim.api.nvim_get_current_tabpage(), state.name
+  require('diffview').open(args)
+end
 
 -- Opens Diffview (file panel and side-by-side diff) in place of what is shown; q returns to it. An open diff is
 -- replaced rather than stacked, so going back still lands where the first one was opened from.
 local function open_diff(root, revs, path, name)
-  local args = { '-C' .. root }
-  vim.list_extend(args, revs)
-  if path then args[#args + 1] = '--selected-file=' .. vim.fs.joinpath(root, path) end
   local lib = require('diffview.lib')
   local current = lib.get_current_view()
   if current then
     current:close()
     lib.dispose_view(current)
     if diff_origin and vim.api.nvim_tabpage_is_valid(diff_origin) then vim.api.nvim_set_current_tabpage(diff_origin) end
-  else
-    diff_origin = vim.api.nvim_get_current_tabpage()
   end
-  diff_name = name
-  require('diffview').open(args)
+  local win = vim.api.nvim_get_current_win()
+  win = pane.owner_of(win) or win
+  if not (current and marks[diff_mark]) then
+    diff_mark = new_mark()
+    if vim.api.nvim_win_get_config(win).relative == '' then hold(win, diff_mark) end
+  end
+  marks[diff_mark] = { root = root, revs = revs, name = name, path = path }
+  launch(marks[diff_mark])
 end
 
 -- The same Space g key again in its own diff goes back, like it does in the lists.
@@ -605,8 +656,146 @@ vim.api.nvim_create_autocmd('FileType', {
   end,
 })
 
--- Split windows are only for the diff: a file that lands in one of its windows some other way (gd, Ctrl-o, :edit) closes
--- the diff and opens full-window in the editing view, at the same place.
+-- Where the diff is left: its file, layout, the pane in `win` and its cursor. A pane now showing another file (a jump
+-- out of it) gives the cursor of the jump's last entry in its own file.
+local function remember(view, state, win)
+  state.path, state.layout, state.side, state.cursor = view.cur_entry and view.cur_entry.path or state.path, view.cur_layout.name, nil, nil
+  if win == view.panel.winid then state.side = 'panel' end
+  for _, side in ipairs({ 'a', 'b' }) do
+    local side_win = view.cur_layout[side]
+    if side_win and side_win.id == win then
+      state.side = side
+      local file_buf = side_win.file and side_win.file.bufnr
+      if vim.api.nvim_win_get_buf(win) == file_buf then
+        state.cursor = vim.api.nvim_win_get_cursor(win)
+      else
+        local jumps = vim.fn.getjumplist(win)[1]
+        for i = #jumps, 1, -1 do
+          if jumps[i].bufnr == file_buf then state.cursor = { jumps[i].lnum, jumps[i].col }; break end
+        end
+      end
+    end
+  end
+end
+
+local leaving = false
+-- Closes the diff, remembering where it was left, and goes to the window holding its mark. Returns that window (nil
+-- for a diff without one, which just goes back to the tab it was opened from), the diffed file and the mark.
+local function leave(win)
+  local lib = require('diffview.lib')
+  local view = lib.get_current_view()
+  if not view then return end
+  local mark = diff_mark
+  local state = marks[mark]
+  if state then remember(view, state, win or vim.api.nvim_get_current_win()) end
+  local entry, origin = view.cur_entry, diff_origin
+  diff_name, diff_mark, leaving = nil, nil, true
+  pcall(view.close, view)
+  leaving = false
+  lib.dispose_view(view)
+  if origin and vim.api.nvim_tabpage_is_valid(origin) then vim.api.nvim_set_current_tabpage(origin) end
+  local mark_win = state and mark_window(mark)
+  if mark_win then vim.api.nvim_set_current_win(mark_win) end
+  return mark_win, entry, mark
+end
+
+-- Back from a list to the diff: the list goes to the file the diff ended on (a history stays on its commit).
+local function relist(entry)
+  local buf = vim.api.nvim_get_current_buf()
+  if not lists[buf] then return end
+  render(buf, entry and lists[buf].spec.kind ~= 'log' and { path = entry.path } or nil)
+  update(vim.api.nvim_get_current_win(), true)
+end
+
+-- Jumps `count` back (Ctrl-o, -1) or forward (Ctrl-i, 1) in the window holding the mark; back from the first jump
+-- goes to the folder tree.
+local function jump(win, direction, count, entry, mark)
+  local list, index = unpack(vim.fn.getjumplist())
+  local steps = direction < 0 and math.min(count, index) or math.min(count, #list - 1 - index)
+  if steps > 0 then vim.cmd.normal({ args = { steps .. (direction < 0 and '\15' or '\9') }, bang = true }) end
+  if vim.api.nvim_win_get_buf(win) == mark then
+    local state = marks[mark]
+    require('neo-tree.command').execute({ source = 'filesystem', position = 'current', dir = state and state.root or vim.fn.getcwd() })
+  end
+  relist(entry)
+end
+
+-- q / Ctrl-o in the diff: jump back from it, to where it was opened from.
+function M.close_diff()
+  local count = vim.v.count1
+  local win, entry, mark = leave()
+  if win then return jump(win, -1, count, entry, mark) end
+  relist(entry)
+end
+
+-- Ctrl-i in the diff: jump forward from it, to where Ctrl-o came into it from; nothing when there is no such jump.
+function M.forward_diff()
+  local count, origin = vim.v.count1, diff_origin
+  if not (origin and vim.api.nvim_tabpage_is_valid(origin)) then return end
+  local tab = vim.api.nvim_tabpage_get_number(origin)
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(origin)) do
+    if diff_mark and vim.api.nvim_win_get_buf(win) == diff_mark then
+      local list, index = unpack(vim.fn.getjumplist(win, tab))
+      if index + 1 >= #list then return end
+      local mark_win, entry, mark = leave()
+      if mark_win then jump(mark_win, 1, count, entry, mark) end
+      return
+    end
+  end
+end
+
+-- Something opening from the diff (a picked file, a list, the tree): close the diff and return the window to open it
+-- in, which holds the mark, so going back from what opens there returns to the diff.
+function M.leave_diff() return (leave()) end
+
+-- A diff closed some other way (:DiffviewClose): what it was opened from shows again.
+function M.view_closed()
+  if leaving then return end
+  local mark = diff_mark
+  vim.schedule(function()
+    if next(require('diffview.lib').views) then return end -- Replaced by a refreshed view (lua/diff_refresh.lua).
+    diff_mark, diff_name = nil, nil
+    local win = mark_window(mark)
+    if win and not vim.t.diffview_title then
+      vim.api.nvim_set_current_win(win)
+      jump(win, -1, 1, nil, mark)
+    end
+  end)
+end
+
+-- Reopens the diff of a mark where it was left: same file, layout and pane, at the same cursor.
+local function restore(view, state)
+  local lib = require('diffview.lib')
+  local deadline, cycled = vim.uv.now() + 5000, false
+  local function step()
+    if vim.uv.now() > deadline or lib.get_current_view() ~= view then return end
+    local layout = view.cur_layout
+    if not (view.ready and view.cur_entry and view.cur_entry.opened and layout) then return vim.defer_fn(step, 20) end
+    if state.layout and layout.name ~= state.layout then -- Space gi had switched it to the other layout.
+      if not cycled then cycled = true; require('diffview.actions').cycle_layout() end
+      return vim.defer_fn(step, 20)
+    end
+    if state.side == 'panel' then return view.panel:focus() end
+    local side_win = layout[state.side or 'b'] or layout.b
+    if not (side_win and side_win.id and vim.api.nvim_win_is_valid(side_win.id)) then return vim.defer_fn(step, 20) end
+    vim.api.nvim_set_current_win(side_win.id)
+    if state.cursor then pcall(vim.api.nvim_win_set_cursor, side_win.id, state.cursor) end
+  end
+  step()
+end
+
+-- A jump landed on a mark: its diff opens again, the window keeping the mark.
+enter_mark = function(mark)
+  local state = marks[mark]
+  if not (state and state.root) or vim.api.nvim_get_current_buf() ~= mark or vim.t.diffview_title then return end
+  diff_mark = mark
+  launch(state)
+  local view = require('diffview.lib').get_current_view()
+  if view then restore(view, state) end
+end
+
+-- Split windows are only for the diff: a file that lands in one of its windows some other way (gd, :edit) closes the
+-- diff and opens full-window in the editing view, at the same place; Ctrl-o goes back into the diff.
 vim.api.nvim_create_autocmd('BufWinEnter', {
   group = vim.api.nvim_create_augroup('git-view-leave-diff', { clear = true }),
   callback = function(event)
@@ -628,8 +817,10 @@ vim.api.nvim_create_autocmd('BufWinEnter', {
     vim.schedule(function()
       if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= event.buf then return end
       local cursor = vim.api.nvim_win_get_cursor(win)
+      vim.api.nvim_set_current_win(win)
       local target = require('search').selection_window() -- Closes the diff; the editing view's window.
       vim.api.nvim_set_current_win(target)
+      vim.cmd("normal! m'")
       vim.api.nvim_win_set_buf(target, event.buf)
       pcall(vim.api.nvim_win_set_cursor, target, cursor)
     end)
@@ -662,26 +853,9 @@ function M.open_file()
   if type(item.collapsed) == 'boolean' then return view.panel:toggle_item_fold(item) end
   if not vim.uv.fs_stat(item.absolute_path) then return vim.notify('Deleted: ' .. item.path, vim.log.levels.WARN) end
   local line = diff_line(view, item)
-  M.close_diff()
+  leave()
   vim.cmd.edit(vim.fn.fnameescape(item.absolute_path))
   if line then pcall(vim.api.nvim_win_set_cursor, 0, { line, 0 }) end
-end
-
--- q in the diff: back to where it was opened from; a list goes to the file the diff ended on.
-function M.close_diff()
-  local view = require('diffview.lib').get_current_view()
-  if not view then return end
-  local entry = view.cur_entry
-  local origin = diff_origin
-  diff_name = nil
-  view:close()
-  require('diffview.lib').dispose_view(view)
-  if origin and vim.api.nvim_tabpage_is_valid(origin) then vim.api.nvim_set_current_tabpage(origin) end
-  local buf = vim.api.nvim_get_current_buf()
-  if lists[buf] then
-    render(buf, entry and lists[buf].spec.kind ~= 'log' and { path = entry.path } or nil) -- A history stays on its commit.
-    update(vim.api.nvim_get_current_win(), true)
-  end
 end
 
 return M

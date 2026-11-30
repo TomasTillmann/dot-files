@@ -683,13 +683,14 @@ entrypoint()
     opts = {
       watch_index = false, -- diff_refresh watches index/ref changes without polling.
       show_help_hints = false,
-      keymaps = { -- Space b toggles the file panel; Diffview's Space e is disabled (folder tree); q and Ctrl-o go back.
+      keymaps = { -- Space b toggles the file panel; Diffview's Space e is disabled (folder tree); q and Ctrl-o go back, Ctrl-i forward (lua/git_view.lua).
         view = {
           { 'n', '<leader>gi', function() require('diffview.actions').cycle_layout() end, { desc = 'Toggle side-by-side/inline diff' } },
           { 'n', '<C-j>', function() require('diff_navigation').jump(1) end, { desc = 'Next change across files' } },
           { 'n', '<C-k>', function() require('diff_navigation').jump(-1) end, { desc = 'Previous change across files' } },
           { 'n', 'q', function() require('git_view').close_diff() end, { desc = 'Close the Git diff' } },
           { 'n', '<C-o>', function() require('git_view').close_diff() end, { desc = 'Back to where the diff was opened from' } },
+          { 'n', '<C-i>', function() require('git_view').forward_diff() end, { desc = 'Forward to where Ctrl-o came into the diff from' } },
           { 'n', '<leader>e', false },
         },
         file_panel = { -- The file under the cursor is the one diffed (lua/git_view.lua); Enter opens it for editing.
@@ -697,12 +698,14 @@ entrypoint()
           { 'n', '<cr>', function() require('git_view').open_file() end, { desc = 'Open the file' } },
           { 'n', 'q', function() require('git_view').close_diff() end, { desc = 'Close the Git diff' } },
           { 'n', '<C-o>', function() require('git_view').close_diff() end, { desc = 'Back to where the diff was opened from' } },
+          { 'n', '<C-i>', function() require('git_view').forward_diff() end, { desc = 'Forward to where Ctrl-o came into the diff from' } },
           { 'n', '<leader>e', false },
         },
         file_history_panel = {
           { 'n', '<leader>gi', function() require('diffview.actions').cycle_layout() end, { desc = 'Toggle side-by-side/inline diff' } },
           { 'n', 'q', function() require('git_view').close_diff() end, { desc = 'Close the Git diff' } },
           { 'n', '<C-o>', function() require('git_view').close_diff() end, { desc = 'Back to where the diff was opened from' } },
+          { 'n', '<C-i>', function() require('git_view').forward_diff() end, { desc = 'Forward to where Ctrl-o came into the diff from' } },
           { 'n', '<leader>e', false },
         },
       },
@@ -712,7 +715,10 @@ entrypoint()
             or (view.update_files and 'Current Changes' or 'History')
           require('diff_refresh').start(view)
         end,
-        view_closed = function(view) require('diff_refresh').stop(view) end,
+        view_closed = function(view)
+          require('diff_refresh').stop(view)
+          if package.loaded.git_view then require('git_view').view_closed() end
+        end,
         diff_buf_win_enter = function() vim.wo.foldenable = false end,
       },
       view = { cycle_layouts = { default = { 'diff2_horizontal', 'diff1_inline' } } }, -- Space gi switches between the two.

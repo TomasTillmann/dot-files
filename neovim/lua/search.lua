@@ -18,7 +18,8 @@ function M.selection_window()
   local owner = require('preview_pane').owner_of(vim.api.nvim_get_current_win())
   if owner then return owner end
   if not vim.t.diffview_title then return 0 end
-  require('git_view').close_diff()
+  local held = require('git_view').leave_diff() -- The window the diff was opened from, holding it as a jump back.
+  if held then return held end
   if editing(0) then return vim.api.nvim_get_current_win() end
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     if editing(win) then return win end

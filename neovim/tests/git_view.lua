@@ -195,6 +195,43 @@ runner = coroutine.create(function()
     left_diff(vim.fn.bufnr(root .. '/src/app/model.lua'), 2)
     vim.api.nvim_set_current_buf(target)
 
+    -- The diff is a jump: from a file a jump (:edit, gd) took out of it, Ctrl-o steps back through later jumps and then
+    -- into the diff where it was left, and once more to where the diff was opened from; Ctrl-i retraces the same steps.
+    local model = vim.fn.bufnr(root .. '/src/app/model.lua')
+    local function in_diff(path, cursor)
+      local d = diff_ready(path)
+      wait(function() return vim.api.nvim_get_current_win() == d.cur_layout.b.id end, 'Not back in the diff pane the jump left')
+      wait(function() return vim.deep_equal(vim.api.nvim_win_get_cursor(0), cursor) end, 'Not back where the jump left the diff')
+    end
+    local function at(buf, line)
+      wait(function() return #vim.api.nvim_list_tabpages() == 1 and vim.api.nvim_get_current_buf() == buf and vim.fn.line('.') == line end, 'Not at ' .. vim.api.nvim_buf_get_name(buf) .. ':' .. line)
+      assert(vim.api.nvim_get_current_win() == editor, 'Jumped outside the editing view')
+    end
+    vim.api.nvim_win_set_cursor(editor, { 3, 0 })
+    keys(' gg'); v = view_ready(); panel_move(v, 'new.txt')
+    vim.api.nvim_set_current_win(v.cur_layout.b.id)
+    vim.api.nvim_win_set_cursor(0, { 1, 6 })
+    keys(':edit +2 src/app/model.lua<CR>')
+    left_diff(model, 2)
+    keys('G')
+    keys('<C-o>'); at(model, 2)
+    keys('<C-o>'); in_diff('new.txt', { 1, 6 })
+    keys('<C-o>'); at(target, 3)
+    keys('<C-i>'); in_diff('new.txt', { 1, 6 })
+    keys('<C-i>'); at(model, 2)
+    keys('<C-i>'); at(model, 3)
+    keys('<C-o>'); at(model, 2)
+    keys('<C-o>'); in_diff('new.txt', { 1, 6 })
+    keys('q'); at(target, 3)
+    -- Diff opened and closed: Ctrl-i goes into it again; with nothing after it, Ctrl-i in the diff stays.
+    keys(' gg'); v = view_ready(); panel_move(v, 'new.txt')
+    keys('<C-o>'); at(target, 3)
+    keys('<C-i>'); v = diff_ready('new.txt')
+    wait(function() return vim.api.nvim_get_current_win() == v.panel.winid end, 'Ctrl-i did not return to the file panel')
+    keys('<C-i>')
+    assert(#vim.api.nvim_list_tabpages() == 2 and require('diffview.lib').get_current_view() == v, 'Ctrl-i left a diff with no jump after it')
+    keys('q'); at(target, 3)
+
     -- Space e from a diff: the tree replaces it, on the diffed file.
     keys(' gg'); v = view_ready(); panel_move(v, 'new.txt')
     keys(' e')
