@@ -53,6 +53,10 @@ Kitty uses the Mac’s default shell (normally zsh); no separate shell theme or 
 
 Other built-in tab navigation shortcuts listed in `kitty.conf` are disabled. Built-in shortcuts not overridden there remain available.
 
+## Tab titles
+
+Each tab shows the active pane's directory name and git branch, e.g. `power-eu-terminus-monorepo (main)`. `tab_bar.py` builds the title.
+
 ## Startup
 
 Kitty starts with one plain shell window in your home directory. Sessions are not used: `startup_session none` is set explicitly.
