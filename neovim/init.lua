@@ -21,6 +21,9 @@ vim.o.number = true
 vim.o.wrap = false
 -- Lines missing on one side of a diff are blank filler in the deletion color, not rows of dashes.
 vim.opt.fillchars:append({ diff = ' ' })
+-- A buffer leaves the diff once hidden; otherwise Diffview's shared empty side of an added file, put in diff mode by
+-- the diff_buf_win_enter hook below, stays diffed after the next file opens and marks every line of it as changed.
+vim.opt.diffopt:append('hiddenoff')
 
 -- Enable mouse mode, can be useful for resizing splits for example!
 vim.o.mouse = 'a'
@@ -719,7 +722,15 @@ entrypoint()
           require('diff_refresh').stop(view)
           if package.loaded.git_view then require('git_view').view_closed() end
         end,
-        diff_buf_win_enter = function() vim.wo.foldenable = false end,
+        diff_buf_win_enter = function(bufnr, winid, ctx)
+          vim.wo.foldenable = false
+          -- diffview-plus takes the empty side of an added/deleted file out of diff mode, so the file showed no
+          -- green/red and Ctrl-j found no change in it; diff it against the empty side again. Diffview's own tab
+          -- closes with the view, so the option does not outlive it.
+          if bufnr == require('diffview.vcs.file').File.NULL_FILE.bufnr and ctx.layout_name:match('^diff2') then
+            vim.wo[winid].diff, vim.wo[winid].scrollbind = true, true
+          end
+        end,
       },
       view = { cycle_layouts = { default = { 'diff2_horizontal', 'diff1_inline' } } }, -- Space gi switches between the two.
       file_panel = { listing_style = 'tree', win_config = { position = 'left', width = 34 } },
